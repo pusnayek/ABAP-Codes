@@ -1,0 +1,51 @@
+class ZCX_CDS_MAINT_DYNAMIC definition
+  public
+  inheriting from CX_STATIC_CHECK
+  final
+  create public .
+
+public section.
+  constants:
+    begin of CDS_VIEW_ALREADY_EXIST,
+      msgid type symsgid value 'RS_B4H_TRANSFER_APD',
+      msgno type symsgno value '068',
+      attr1 type scx_attrname value 'NAME',
+      attr2 type scx_attrname value '',
+      attr3 type scx_attrname value '',
+      attr4 type scx_attrname value '',
+    end of CDS_VIEW_ALREADY_EXIST .
+  constants:
+    begin of DDL_SAVE_ERROR,
+      msgid type symsgid value 'RS_B4H_TRANSFER_APD',
+      msgno type symsgno value '070',
+      attr1 type scx_attrname value 'DDLNAME',
+      attr2 type scx_attrname value 'TABNAME',
+      attr3 type scx_attrname value '',
+      attr4 type scx_attrname value '',
+    end of DDL_SAVE_ERROR .
+  constants:
+    begin of DDL_ACTIVATE_ERROR,
+      msgid type symsgid value 'RS_B4H_TRANSFER_APD',
+      msgno type symsgno value '071',
+      attr1 type scx_attrname value 'DDLNAME',
+      attr2 type scx_attrname value 'TABNAME',
+      attr3 type scx_attrname value '',
+      attr4 type scx_attrname value '',
+    end of DDL_ACTIVATE_ERROR .
+
+  interfaces IF_T100_MESSAGE .
+  interfaces IF_T100_DYN_MSG .
+
+  data NAME type STRING .
+  data TYPE type STRING .
+
+  methods CONSTRUCTOR
+    importing
+      !TEXTID like IF_T100_MESSAGE=>T100KEY optional
+      !PREVIOUS like PREVIOUS optional
+      !NAME type STRING optional
+      !TYPE type STRING optional
+      !TABNAME type TABNAME16 optional
+      !DDLNAME type DDLNAME optional
+      !LOGSYS type RSSLOGSYS optional
+      !FIELDNAME type STRING optional.
