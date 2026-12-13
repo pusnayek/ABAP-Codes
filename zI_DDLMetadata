@@ -1,0 +1,12 @@
+@EndUserText.label: 'DDL Metadata'
+@ObjectModel.query.implementedBy : 'ABAP:ZCL_DDL_METADATA'
+define custom entity zI_DDLMetadata
+{
+  key DDLName         : ddlname;
+  key FieldName       : fieldname;
+      IsKey           : abap_boolean;
+      FieldType       : abap.string;
+      OutputLength    : lvc_outlen;
+      ReferenceColumn : lvc_cfname;
+      FieldHeader     : scrtext_l;
+}
