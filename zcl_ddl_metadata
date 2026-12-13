@@ -1,0 +1,304 @@
+class zcl_ddl_metadata definition
+  public
+  final
+  create public .
+
+  public section.
+    interfaces if_rap_query_provider.
+    interfaces if_http_extension.
+  private section.
+    types ltyt_strs type standard table of string with default key.
+    methods get_innermost_json_text importing iv_json_str        type string
+                                    returning value(rv_json_str) type string.
+    methods split_csv_record importing iv_data_record type string
+                             returning value(rt_strs) type ltyt_strs.
+ENDCLASS.
+
+
+
+CLASS ZCL_DDL_METADATA IMPLEMENTATION.
+
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Instance Public Method ZCL_DDL_METADATA->IF_HTTP_EXTENSION~HANDLE_REQUEST
+* +-------------------------------------------------------------------------------------------------+
+* | [--->] SERVER                         TYPE REF TO IF_HTTP_SERVER
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  method if_http_extension~handle_request.
+    constants lc_name   type tbtco-jobname value 'CDS_CSN_GENERATION'.
+    constants lc_quotes type string        value `^"|"$`.
+    data lr_cds     type range of ddstrucobjname_raw.
+    data lv_cds     type ddstrucobjname_raw.
+    data lv_obj     type dd02b-strucobjn.
+    data lv_number  type tbtco-jobcount.
+    data lv_cdschng type esh_csn_cdscsn-timestamp_last_modified.
+
+    case server->request->get_method( ).
+      when 'GET'.
+        lv_cds = server->request->get_form_field( name = 'CDSVIEW' ).
+        if lv_cds is not initial.
+          lv_obj = to_upper( lv_cds ).
+          select strucobjn, strucobjn_raw
+            from dd02b
+            where     strucobjclass          = 'VIEWENTITY'
+                  and upper( strucobjn_raw ) = @lv_obj
+               or upper( strucobjn ) = @lv_obj
+            into ( @lv_obj, @lv_cds )
+            up to 1 rows.
+          endselect.
+          if sy-subrc <> 0.
+            server->response->set_status( reason = 'Unable to find CDS Object'
+                                          code   = 500 ).
+            return.
+          endif.
+        endif.
+        if lv_cds is not initial and lv_obj is not initial.
+          append value #( sign   = 'I'
+                          option = 'EQ'
+                          low    = lv_cds ) to lr_cds.
+
+          select single as4date, as4time from ddddlsrc where ddlname = @lv_obj into @data(ls_ddlchg).
+          if sy-subrc <> 0.
+            server->response->set_status( reason = 'Unable to find CDS Definition'
+                                          code   = 500 ).
+            return.
+          endif.
+
+          convert date ls_ddlchg-as4date time ls_ddlchg-as4time into time stamp lv_cdschng time zone cl_abap_tstmp=>get_system_timezone( ).
+
+          select single esh_csn_cdscsn~cds_entity_in_csn_format,
+                        esh_csn_cdsi18n~i18n_translated_labels,
+                        esh_csn_cdscsn~timestamp_last_modified
+            from esh_csn_cdscsn
+            join esh_csn_cdsi18n on  esh_csn_cdsi18n~cds_entity_name = esh_csn_cdscsn~cds_entity_name
+                                and esh_csn_cdsi18n~language_key    = 'EN'
+            where esh_csn_cdscsn~cds_entity_name = @lv_obj
+            into @data(ls_csn).
+          if lv_cdschng > ls_csn-timestamp_last_modified.
+            call function 'JOB_OPEN'
+              exporting
+                jobname       = lc_name
+              importing
+                jobcount      = lv_number
+              exceptions
+                error_message = 1
+                others        = 4.
+            if sy-subrc <> 0.
+              server->response->set_status( reason = 'Unable to start CSN generation'
+                                            code   = 500 ).
+              return.
+            endif.
+
+            submit esh_csn_cds_to_csn
+                   with p_cds in lr_cds
+                   with p_conen eq abap_true
+                   with p_test  eq space
+                   via job lc_name number lv_number
+                   and return.
+            if sy-subrc = 0.
+              call function 'JOB_CLOSE'
+                exporting
+                  jobcount      = lv_number
+                  jobname       = lc_name
+                  strtimmed     = abap_true
+                exceptions
+                  error_message = 1
+                  others        = 8.
+              if sy-subrc <> 0.
+                server->response->set_status( reason = 'Unable to start CSN generation'
+                                              code   = 500 ).
+                return.
+              endif.
+
+              do 300 times.
+                select single status from tbtco
+                  where jobname = @lc_name and jobcount = @lv_number
+                  into @data(lv_status).
+                if lv_status ca 'AFP'.
+                  select single esh_csn_cdscsn~cds_entity_in_csn_format,
+                                esh_csn_cdsi18n~i18n_translated_labels,
+                                esh_csn_cdscsn~timestamp_last_modified
+                    from esh_csn_cdscsn
+                    join esh_csn_cdsi18n on  esh_csn_cdsi18n~cds_entity_name = esh_csn_cdscsn~cds_entity_name
+                                        and esh_csn_cdsi18n~language_key    = 'EN'
+                    where esh_csn_cdscsn~cds_entity_name = @lv_obj
+                    into @ls_csn.
+                  exit.
+                else.
+                  call function 'ENQUE_SLEEP'
+                    exporting
+                      seconds        = 1
+                    exceptions
+                      system_failure = 1
+                      others         = 2.
+                endif.
+              enddo.
+            endif.
+          endif.
+
+          ls_csn-i18n_translated_labels = get_innermost_json_text( ls_csn-i18n_translated_labels ).
+
+          data(lt_i18n) = split_csv_record( ls_csn-i18n_translated_labels ).
+          loop at lt_i18n into data(lv_i18n).
+            split lv_i18n at ':' into data(lv_name) data(lv_value).
+            do 2 times.
+              replace pcre lc_quotes in lv_name with space.
+              replace pcre lc_quotes in lv_value with space.
+            enddo.
+            lv_name = |\{i18n>{ lv_name }\}|.
+            ls_csn-cds_entity_in_csn_format = replace( val  = ls_csn-cds_entity_in_csn_format
+                                                       sub  = lv_name
+                                                       with = lv_value ).
+          endloop.
+          server->response->set_cdata( data = ls_csn-cds_entity_in_csn_format ).
+          server->response->set_content_type( 'application/json' ).
+        else.
+          server->response->set_status( reason = 'Unable to find CSN for CDS'
+                                        code   = 500 ).
+        endif.
+    endcase.
+  endmethod.
+
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Instance Private Method ZCL_DDL_METADATA->GET_INNERMOST_JSON_TEXT
+* +-------------------------------------------------------------------------------------------------+
+* | [--->] IV_JSON_STR                    TYPE        STRING
+* | [<-()] RV_JSON_STR                    TYPE        STRING
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  method get_innermost_json_text.
+    data lv_len             type i.
+    data lv_index           type i.
+    data lv_char            type char1.
+    data lv_innermost_open  type i         value -1.
+    data lv_innermost_close type i         value -1.
+    data lv_in_string       type abap_bool value abap_false.
+    data lv_is_escaped      type abap_bool value abap_false.
+
+    lv_len = strlen( iv_json_str ).
+
+    while lv_index < lv_len.
+      lv_char = iv_json_str+lv_index(1).
+
+      if lv_is_escaped = abap_true.
+        lv_is_escaped = abap_false.
+        lv_index += 1.
+        continue.
+      endif.
+
+      if lv_char = '\'.
+        lv_is_escaped = abap_true.
+        lv_index += 1.
+        continue.
+      endif.
+
+      if lv_char = '"'.
+        if lv_in_string = abap_true.
+          lv_in_string = abap_false.
+        else.
+          lv_in_string = abap_true.
+        endif.
+        lv_index += 1.
+        continue.
+      endif.
+
+      if lv_in_string = abap_false.
+        if lv_char = '{'.
+          lv_innermost_open = lv_index.
+        elseif lv_char = '}' and lv_innermost_open <> -1.
+          lv_innermost_close = lv_index.
+          exit.
+        endif.
+      endif.
+
+      lv_index += 1.
+    endwhile.
+
+    if lv_innermost_open <> -1 and lv_innermost_close <> -1.
+      data(lv_offset) = lv_innermost_open + 1.
+      data(lv_length) = lv_innermost_close - lv_offset.
+
+      if lv_length > 0.
+        rv_json_str = iv_json_str+lv_offset(lv_length).
+      endif.
+    endif.
+  endmethod.
+
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Instance Private Method ZCL_DDL_METADATA->SPLIT_CSV_RECORD
+* +-------------------------------------------------------------------------------------------------+
+* | [--->] IV_DATA_RECORD                 TYPE        STRING
+* | [<-()] RT_STRS                        TYPE        LTYT_STRS
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  method split_csv_record.
+    data:lv_record  type string,
+         lv_content type string,
+         lv_regex   type string value ',(?=(?:[^"]*"[^"]*")*[^"]*$)',
+         lv_off     type i,
+         lv_len     type i.
+
+    lv_record = iv_data_record.
+
+    while lv_record is not initial.
+      find pcre lv_regex in lv_record match offset lv_off match length lv_len.
+      if sy-subrc eq 0.
+        lv_content = lv_record(lv_off).
+        shift lv_record by lv_off + lv_len places.
+      else.
+        lv_content = lv_record.
+        clear lv_record.
+      endif.
+      append lv_content to rt_strs.
+    endwhile.
+  endmethod.
+
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Instance Public Method ZCL_DDL_METADATA->IF_RAP_QUERY_PROVIDER~SELECT
+* +-------------------------------------------------------------------------------------------------+
+* | [--->] IO_REQUEST                     TYPE REF TO IF_RAP_QUERY_REQUEST
+* | [--->] IO_RESPONSE                    TYPE REF TO IF_RAP_QUERY_RESPONSE
+* | [!CX!] CX_RAP_QUERY_PROV_NOT_IMPL
+* | [!CX!] CX_RAP_QUERY_PROVIDER
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  method if_rap_query_provider~select.
+    types lty_output type standard table of zi_ddlmetadata with default key.
+    data lo_tabref type ref to data.
+    data lt_output type lty_output.
+
+    try.
+        data(lt_filter) = io_request->get_filter( )->get_as_ranges( ).
+        io_request->get_sort_elements( ).
+        io_request->get_paging( ).
+        loop at lt_filter into data(ls_filter) where name = 'DDLNAME'.
+          loop at ls_filter-range into data(ls_row) where sign = 'I' and option = 'EQ'.
+            try.
+                create data lo_tabref type standard table of (ls_row-low).
+
+                cl_salv_data_descr=>get_table_descriptor_info( exporting r_table = lo_tabref
+                                                               importing t_dfies = data(lt_dfies) ).
+                loop at lt_dfies into data(ls_dfies).
+                  append value zi_ddlmetadata(
+                      ddlname         = ls_row-low
+                      iskey           = ls_dfies-keyflag
+                      fieldname       = ls_dfies-fieldname
+                      fieldtype       = ls_dfies-datatype
+                      outputlength    = ls_dfies-outputlen
+                      referencecolumn = cond string( when 'CURR/QUAN' cs ls_dfies-datatype then ls_dfies-precfield else space )
+                      fieldheader     = cond string( when ls_dfies-scrtext_l is not initial then ls_dfies-scrtext_l
+                                                     when ls_dfies-scrtext_m is not initial then ls_dfies-scrtext_m
+                                                     when ls_dfies-scrtext_s is not initial then ls_dfies-scrtext_s
+                                                     when ls_dfies-reptext   is not initial then ls_dfies-reptext
+                                                     when ls_dfies-fieldtext is not initial then ls_dfies-fieldtext
+                                                     else ls_dfies-fieldname ) ) to lt_output.
+                endloop.
+              catch cx_root.
+            endtry.
+          endloop.
+        endloop.
+        io_response->set_data( it_data = lt_output ).
+      catch cx_root.
+    endtry.
+  endmethod.
+ENDCLASS.
