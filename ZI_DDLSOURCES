@@ -1,0 +1,29 @@
+@AbapCatalog.viewEnhancementCategory: [ #NONE ]
+
+@AccessControl.authorizationCheck: #NOT_REQUIRED
+
+@EndUserText.label: 'DDL Sources'
+
+@Metadata.ignorePropagatedAnnotations: true
+
+define view entity zI_DDLSources
+  as select from ddddlsrc
+  association [1..*] to zI_DDLMetadata as _Metadata on $projection.DDLName = _Metadata.DDLName
+
+{
+  key ddlname as DDLName,
+
+      as4user as LastChangedBy,
+      as4date as LastChangedOn,
+      as4time as LastChangedAt,
+      _Metadata
+}
+
+where
+       as4local    = 'A'
+  and(
+       source_type = 'W'
+    or source_type = 'V'
+    or source_type = 'Q'
+    or source_type = 'P'
+  )
